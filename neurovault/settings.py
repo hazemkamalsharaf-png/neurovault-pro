@@ -24,6 +24,7 @@ _DEFAULTS: dict[str, Any] = {
     "max_tokens": 1024,
     "request_timeout": 180,
     "chat_history_limit": 50,
+    "clipboard_enabled": True,
 }
 
 
@@ -41,8 +42,12 @@ class AppSettings:
     request_timeout: int = _DEFAULTS["request_timeout"]
     chat_history_limit: int = _DEFAULTS["chat_history_limit"]
 
+    # Clipboard
+    clipboard_enabled: bool = _DEFAULTS["clipboard_enabled"]
+
     def __post_init__(self) -> None:
         self.llm_endpoint = (self.llm_endpoint or DEFAULT_ENDPOINT).strip()
+        self.clipboard_enabled = bool(self.clipboard_enabled)
         self.temperature = _clamp(float(self.temperature), 0.0, 2.0)
         self.max_tokens = int(_clamp(int(self.max_tokens), 64, 8192))
         self.request_timeout = int(_clamp(int(self.request_timeout), 5, 600))
@@ -66,6 +71,11 @@ class AppSettings:
             try:
                 if key == "llm_endpoint":
                     kwargs[key] = str(value)
+                elif key == "clipboard_enabled":
+                    if isinstance(value, str):
+                        kwargs[key] = value.strip().lower() in {"1", "true", "yes", "on"}
+                    else:
+                        kwargs[key] = bool(value)
                 elif key == "temperature":
                     kwargs[key] = float(value)
                 else:
@@ -143,6 +153,9 @@ class SettingsManager:
     def get_chat_history_limit(self) -> int:
         return self._settings.chat_history_limit
 
+    def get_clipboard_enabled(self) -> bool:
+        return self._settings.clipboard_enabled
+
     # -- setters (clamped) ---------------------------------------------------
 
     def set_llm_endpoint(self, value: str) -> None:
@@ -166,6 +179,10 @@ class SettingsManager:
 
     def set_chat_history_limit(self, value: int) -> None:
         self._settings.chat_history_limit = int(_clamp(int(value), 1, 500))
+        self._notify()
+
+    def set_clipboard_enabled(self, value: bool) -> None:
+        self._settings.clipboard_enabled = bool(value)
         self._notify()
 
     # -- listeners -----------------------------------------------------------

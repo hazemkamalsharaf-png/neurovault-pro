@@ -15,7 +15,7 @@ from typing import Iterable, Iterator, Optional
 
 from . import paths
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _CREATE_SNIPPETS = """
 CREATE TABLE IF NOT EXISTS snippets (
@@ -45,9 +45,20 @@ CREATE TABLE IF NOT EXISTS chat_history (
 );
 """
 
+_CREATE_CLIPS = """
+CREATE TABLE IF NOT EXISTS clips (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    content     TEXT    NOT NULL,
+    source      TEXT    NOT NULL DEFAULT 'clipboard',
+    created_at  TEXT    NOT NULL,
+    pinned      INTEGER NOT NULL DEFAULT 0
+);
+"""
+
 _CREATE_INDEXES = """
 CREATE INDEX IF NOT EXISTS idx_tags_snippet ON tags(snippet_id);
 CREATE INDEX IF NOT EXISTS idx_snippets_created ON snippets(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_clips_created ON clips(id DESC);
 """
 
 _SNIPPET_COLUMNS = "id, title, language, summary, created_at"
@@ -102,6 +113,7 @@ class DbManager:
             conn.executescript(_CREATE_SNIPPETS)
             conn.executescript(_CREATE_TAGS)
             conn.executescript(_CREATE_CHAT_HISTORY)
+            conn.executescript(_CREATE_CLIPS)
             conn.executescript(_CREATE_INDEXES)
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version < SCHEMA_VERSION:
@@ -260,3 +272,101 @@ class DbManager:
         with self._lock, self._connection() as conn:
             conn.execute("DELETE FROM chat_history")
             conn.commit()
+
+    # -- clipboard history --------------------------------------------------
+
+    def add_clip(
+        self,
+        content: str,
+        source: str = "clipboard",
+        max_chars: int = 200_000,
+        keep: int = 1_000,
+    ) -> Optional[int]:
+        """Store a clipboard entry, skipping empties and repeats.
+
+        Returns the new row id, or ``None`` when nothing was stored.
+        """
+        text = (content or "").replace("\x00", "").strip()
+        if not text:
+            return None
+        if len(text) > max_chars:
+            text = text[:max_chars]
+
+        with self._lock, self._connection() as conn:
+            last = conn.execute(
+                "SELECT content FROM clips ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            if last is not None and last["content"] == text:
+                return None
+            cursor = conn.execute(
+                "INSERT INTO clips (content, source, created_at) VALUES (?, ?, ?)",
+                (text, source, _utc_now()),
+            )
+            conn.execute(
+                "DELETE FROM clips WHERE pinned = 0 AND id NOT IN ("
+                "  SELECT id FROM clips WHERE pinned = 0 "
+                "  ORDER BY id DESC LIMIT ?"
+                ")",
+                (int(keep),),
+            )
+            conn.commit()
+            return int(cursor.lastrowid)
+
+    def get_clips(self, query: str = "", limit: int = 200) -> list[dict]:
+        """Return pinned clips first, then newest first."""
+        terms = [term for term in (query or "").split() if term.strip()]
+        sql = "SELECT id, content, source, created_at, pinned FROM clips"
+        params: list = []
+        if terms:
+            conditions = []
+            for term in terms:
+                conditions.append("content LIKE ?")
+                params.append(f"%{term}%")
+            sql += " WHERE " + " AND ".join(conditions)
+        sql += " ORDER BY pinned DESC, id DESC LIMIT ?"
+        params.append(int(limit))
+        with self._connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_clip(self, clip_id: int) -> Optional[dict]:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT id, content, source, created_at, pinned FROM clips WHERE id = ?",
+                (clip_id,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def toggle_clip_pin(self, clip_id: int) -> int:
+        """Flip the pin flag and return the new state (0 or 1)."""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT pinned FROM clips WHERE id = ?", (clip_id,)
+            ).fetchone()
+            if row is None:
+                return 0
+            new_state = 0 if row["pinned"] else 1
+            conn.execute(
+                "UPDATE clips SET pinned = ? WHERE id = ?", (new_state, clip_id)
+            )
+            conn.commit()
+            return new_state
+
+    def delete_clip(self, clip_id: int) -> None:
+        with self._lock, self._connection() as conn:
+            conn.execute("DELETE FROM clips WHERE id = ?", (clip_id,))
+            conn.commit()
+
+    def clear_unpinned_clips(self) -> int:
+        """Delete every clip that is not pinned; returns how many were removed."""
+        with self._lock, self._connection() as conn:
+            cursor = conn.execute("DELETE FROM clips WHERE pinned = 0")
+            conn.commit()
+            return int(cursor.rowcount or 0)
+
+    def count_clips(self, pinned_only: bool = False) -> int:
+        sql = "SELECT COUNT(*) FROM clips"
+        if pinned_only:
+            sql += " WHERE pinned = 1"
+        with self._connection() as conn:
+            return int(conn.execute(sql).fetchone()[0])

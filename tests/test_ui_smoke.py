@@ -20,6 +20,8 @@ class UiSmokeTests(unittest.TestCase):
         self.db = DbManager(root / "ui.db")
         self.db.init_schema()
         self.settings = SettingsManager(root / "settings.json")
+        # Never touch the developer's real clipboard during tests.
+        self.settings.set_clipboard_enabled(False)
         self.worker = AiWorker(self.settings)
 
         try:
@@ -39,14 +41,13 @@ class UiSmokeTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         try:
-            self.app.dispatcher.close()
-            self.app.destroy()
+            self.app._on_close()
         except tk.TclError:
             pass
         self._tmp.cleanup()
 
     def test_every_page_can_be_shown(self) -> None:
-        for index in (1, 2, 3, 0):
+        for index in (1, 2, 3, 4, 0):
             self.app.show_page(index)
             self.app.update_idletasks()
             self.assertEqual(self.app._current_index, index)
@@ -66,6 +67,23 @@ class UiSmokeTests(unittest.TestCase):
         dashboard = self.app._pages[0]
         dashboard.refresh()
         self.assertIn("2 snippets", dashboard.counter.cget("text"))
+
+    def test_clips_page_lists_captured_clips(self) -> None:
+        self.db.add_clip("first copied thing")
+        self.db.add_clip("second copied thing")
+        clips_page = self.app._pages[2]
+        clips_page.refresh()
+        self.app.update_idletasks()
+        self.assertEqual(len(clips_page._rows), 2)
+        self.assertIn("2 clips stored", clips_page.status_lbl.cget("text"))
+
+    def test_clip_can_be_promoted_to_a_snippet(self) -> None:
+        clip_id = self.db.add_clip("SELECT 1;")
+        clip = self.db.get_clip(int(clip_id))
+        assert clip is not None
+        before = self.db.count_snippets()
+        self.app._pages[2].save_to_vault(clip)
+        self.assertEqual(self.db.count_snippets(), before + 1)
 
     def test_txt_import_extraction(self) -> None:
         sample = Path(self._tmp.name) / "notes.txt"

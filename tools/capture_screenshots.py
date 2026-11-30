@@ -76,18 +76,42 @@ db.append_chat_message(
     "trade-off.",
 )
 
+CLIPS = [
+    "SELECT username, created_at FROM users ORDER BY created_at DESC LIMIT 20;",
+    "pip install --upgrade customtkinter pyinstaller",
+    "NQ: wait for the 09:30 sweep of Asia low, then displacement back into the FVG.",
+    "https://github.com/hazemkamalsharaf-png/neurovault-pro",
+    "TODO: trim the RAG context to five snippets before sending.",
+]
+for text in CLIPS:
+    db.add_clip(text)
+db.toggle_clip_pin(1)
+
 settings = SettingsManager(DEMO_DIR / "settings.json")
+settings.set_clipboard_enabled(False)  # never read the real clipboard while capturing
 worker = AiWorker(settings)
 app = NeuroVaultApp(db=db, worker=worker, settings_mgr=settings)
 app.geometry("1320x820+80+60")
+app.update_idletasks()
+app.deiconify()
+app.lift()
+app.attributes("-topmost", True)  # ImageGrab reads the screen, so stay on top
 app.update()
+time.sleep(0.4)
 
-PAGES = {"01-dashboard": 0, "02-vault": 1, "03-chat": 2, "04-settings": 3}
+PAGES = {
+    "01-dashboard": 0,
+    "02-vault": 1,
+    "03-clips": 2,
+    "04-chat": 3,
+    "05-settings": 4,
+}
 OUT = ROOT / "screenshots"
 OUT.mkdir(exist_ok=True)
 
 for name, index in PAGES.items():
     app.show_page(index)
+    app.lift()
     app.update()
     time.sleep(0.6)
     app.update()
@@ -97,5 +121,6 @@ for name, index in PAGES.items():
     image.save(OUT / f"{name}.png")
     print(f"saved {OUT / f'{name}.png'} ({width}x{height})")
 
+app.attributes("-topmost", False)
 app.dispatcher.close()
 app.destroy()

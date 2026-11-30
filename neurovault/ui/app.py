@@ -28,6 +28,7 @@ from ..theme import (
 )
 from ..widgets import UiDispatcher
 from .chat import ChatFrame
+from .clips import ClipsFrame
 from .dashboard import DashboardFrame
 from .settings_page import SettingsFrame
 from .vault import VaultFrame
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 NAV_ITEMS = [
     ("Dashboard", "▦"),
     ("The Vault", "▤"),
+    ("Clips", "▥"),
     ("AI Chat", "◆"),
     ("Settings", "⚙"),
 ]
@@ -98,8 +100,9 @@ class NeuroVaultApp(ctk.CTk):
         self._pages = {
             0: DashboardFrame(self._content, db, worker, self.dispatcher),
             1: VaultFrame(self._content, db, self.dispatcher),
-            2: ChatFrame(self._content, db, worker, settings_mgr, self.dispatcher),
-            3: SettingsFrame(self._content, db, worker, settings_mgr, self.dispatcher),
+            2: ClipsFrame(self._content, db, settings_mgr, self.dispatcher),
+            3: ChatFrame(self._content, db, worker, settings_mgr, self.dispatcher),
+            4: SettingsFrame(self._content, db, worker, settings_mgr, self.dispatcher),
         }
         self._current_index = 0
         self._pages[0].pack(fill="both", expand=True)
@@ -163,9 +166,9 @@ class NeuroVaultApp(ctk.CTk):
         self._set_active_nav(index)
 
         page = self._pages[index]
-        if index in (0, 1) and hasattr(page, "refresh"):
+        if index in (0, 1, 2) and hasattr(page, "refresh"):
             page.refresh()  # type: ignore[attr-defined]
-        if index == 2 and hasattr(page, "check_status"):
+        if index == 3 and hasattr(page, "check_status"):
             page.check_status()  # type: ignore[attr-defined]
 
     def _set_active_nav(self, index: int) -> None:
@@ -199,6 +202,9 @@ class NeuroVaultApp(ctk.CTk):
     def _on_close(self) -> None:
         logger.info("Shutting down.")
         self.dispatcher.close()
+        clips = self._pages.get(2)
+        if clips is not None and hasattr(clips, "shutdown"):
+            clips.shutdown()  # type: ignore[attr-defined]
         try:
             self._worker.stop()
         finally:

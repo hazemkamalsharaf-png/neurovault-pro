@@ -19,7 +19,13 @@ from neurovault.settings import SettingsManager  # noqa: E402
 from neurovault.ui.app import NeuroVaultApp  # noqa: E402
 from neurovault.worker import AiWorker  # noqa: E402
 
-PAGE_NAMES = {0: "dashboard", 1: "vault", 2: "chat", 3: "settings"}
+PAGE_NAMES = {
+    0: "dashboard",
+    1: "vault",
+    2: "clips",
+    3: "chat",
+    4: "settings",
+}
 
 
 def walk(widget):
@@ -96,8 +102,10 @@ def main() -> int:
             "Demo summary for the geometry audit.",
         )
         db.set_tags_for_snippet(snippet_id, ["demo", "audit"])
+        db.add_clip("A clipboard entry long enough to be truncated on narrow windows " * 2)
 
     settings = SettingsManager(DEMO / "settings.json")
+    settings.set_clipboard_enabled(False)  # no real clipboard access during audits
     worker = AiWorker(settings)
     app = NeuroVaultApp(db=db, worker=worker, settings_mgr=settings)
 

@@ -1,7 +1,8 @@
 # NeuroVault Pro
 
 **A local, offline knowledge vault for code snippets and notes — summarised,
-tagged and searchable, with a RAG chat over your own library.**
+tagged and searchable, with a clipboard history and a RAG chat over your own
+library.**
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![CustomTkinter](https://img.shields.io/badge/UI-CustomTkinter%206-1f6feb)
@@ -28,6 +29,16 @@ no cloud, no telemetry, no account.
 - Detail panel: summary, tags, full content, delete.
 - Rows ellipsize to whatever width the window has — no clipped titles.
 
+**Clips (clipboard history)**
+- Watches the Windows clipboard through the Win32 API — polling only, no
+  global keyboard hook, and the sequence number means it reads only when
+  something actually changed.
+- Every entry is searchable; pin the keepers, copy them back, delete them, or
+  promote one to a snippet with one click.
+- Consecutive duplicates are dropped, oversized payloads are ignored, and the
+  history prunes itself to the newest 1,000 unpinned clips.
+- Capture can be paused from the page; the choice is saved.
+
 **AI chat (RAG)**
 - Ask a question; meaningful keywords are extracted, matching snippets are
   pulled from the database and injected as context before the model answers.
@@ -44,13 +55,13 @@ no cloud, no telemetry, no account.
 
 ## Screenshots
 
-| Vault | Chat |
+| Vault | Clips |
 |---|---|
-| ![Vault](screenshots/02-vault.png) | ![Chat](screenshots/03-chat.png) |
+| ![Vault](screenshots/02-vault.png) | ![Clips](screenshots/03-clips.png) |
 
-| Settings | Dashboard |
+| Chat | Settings |
 |---|---|
-| ![Settings](screenshots/04-settings.png) | ![Dashboard](screenshots/01-dashboard.png) |
+| ![Chat](screenshots/04-chat.png) | ![Settings](screenshots/05-settings.png) |
 
 ## Requirements
 
@@ -96,15 +107,17 @@ NeuroVault/
 │   ├── db.py                   SQLite: snippets, tags, chat history, search
 │   ├── llm.py                  OpenAI-compatible HTTP client + LlmError
 │   ├── worker.py               background queue/thread, prompt templates
+│   ├── clipboard.py            Win32 clipboard reader + watcher thread
 │   ├── theme.py                colours, fonts, window metrics
 │   ├── widgets.py              UiDispatcher, badges, cards, snippet rows
 │   └── ui/
 │       ├── app.py              window shell + sidebar navigation
 │       ├── dashboard.py        editor + AI analysis
 │       ├── vault.py            list, details, import, delete
+│       ├── clips.py            clipboard history, pin/copy/promote
 │       ├── chat.py             RAG chat, context builder, status poll
 │       └── settings_page.py    connection and generation settings
-├── tests/                      34 unittest cases (no network required)
+├── tests/                      53 unittest cases (no network required)
 └── tools/
     ├── capture_screenshots.py  regenerate screenshots from demo data
     └── ui_audit.py             clip/overflow audit at two window sizes
@@ -117,6 +130,10 @@ thread; results come back through a callback that pushes into a
 `queue.Queue`, and `UiDispatcher` drains that queue from an `after()` tick on
 the UI thread. Nothing touches a widget from a worker thread.
 
+The clipboard watcher follows the same rule: it polls the Win32 clipboard on
+its own thread, but only ever hands the text to the dispatcher — Tk's own
+`clipboard_get` is never called off the main thread.
+
 SQLite writes share a lock, and every connection is closed explicitly —
 `with sqlite3.connect(...)` commits but does **not** close, which leaks file
 handles on Windows.
@@ -128,9 +145,11 @@ python -m unittest discover -s tests
 ```
 
 Covers the database (ordering, search semantics, tags, cascade deletes, chat
-history), settings (clamping, broken JSON, round-trip), the worker (prompt
-building, tag parsing, error mapping) and a headless GUI smoke test that
-builds the window, visits all four pages, selects a snippet and imports text.
+history, clipboard dedupe/pruning), settings (clamping, broken JSON,
+round-trip), the worker (prompt building, tag parsing, error mapping), the
+clipboard watcher (fake reader, repeats, oversized payloads, shutdown) and a
+headless GUI smoke test that builds the window, visits all five pages, selects
+a snippet, imports text and promotes a clip into the vault.
 
 ## Build a stand-alone executable
 
