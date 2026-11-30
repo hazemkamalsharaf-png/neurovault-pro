@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+.env
+
+# User data (never commit a database or personal settings)
+data/
+
+# Test artefacts
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Screenshot tooling scratch (demo databases)
+screenshots/.demo/
+screenshots/.audit/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+.DS_Store
