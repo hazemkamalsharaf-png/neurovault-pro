@@ -1,10 +1,9 @@
-"""Main window: sidebar navigation over the four pages."""
+"""Main window: sidebar navigation over the five pages."""
 
 from __future__ import annotations
 
 import logging
 import tkinter as tk
-from typing import Optional
 
 import customtkinter as ctk
 
@@ -99,8 +98,8 @@ class NeuroVaultApp(ctk.CTk):
 
         self._pages = {
             0: DashboardFrame(self._content, db, worker, self.dispatcher),
-            1: VaultFrame(self._content, db, self.dispatcher),
-            2: ClipsFrame(self._content, db, settings_mgr, self.dispatcher),
+            1: VaultFrame(self._content, db, worker, self.dispatcher),
+            2: ClipsFrame(self._content, db, worker, settings_mgr, self.dispatcher),
             3: ChatFrame(self._content, db, worker, settings_mgr, self.dispatcher),
             4: SettingsFrame(self._content, db, worker, settings_mgr, self.dispatcher),
         }

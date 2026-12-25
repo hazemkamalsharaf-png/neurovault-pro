@@ -134,6 +134,46 @@ class SectionCard(ctk.CTkFrame):
             )
 
 
+def ellipsize(text: str, width: int, measure: Callable[[str], int]) -> str:
+    """Longest prefix of *text* that fits *width*, with an ellipsis if cut."""
+    if measure(text) <= width:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if measure(text[:middle].rstrip() + "…") <= width:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low].rstrip() + "…"
+
+
+class EllipsisLabel(tk.Label):
+    """One-line label that shortens its text to the width it is given.
+
+    It always *requests* one character, so changing the text never changes the
+    layout.  (A normal label asks for new space on every change, which moves
+    the scrollbar, which resizes the label again: long lists froze.)
+    """
+
+    def __init__(self, parent, text: str, family: str, size: int, color: str, background: str):
+        scaling = ctk.ScalingTracker.get_widget_scaling(parent)
+        self._font = tkfont.Font(family=family, size=-round(size * scaling))
+        super().__init__(
+            parent, text="", width=1, anchor="w", font=self._font, fg=color, bg=background,
+            bd=0, highlightthickness=0,
+        )
+        self.full_text = text
+        self._fitted_width = -1
+        self.bind("<Configure>", self._fit)
+
+    def _fit(self, event: tk.Event) -> None:
+        if event.width == self._fitted_width:
+            return
+        self._fitted_width = event.width
+        self.configure(text=ellipsize(self.full_text, event.width - 4, self._font.measure))
+
+
 class SnippetRow(ctk.CTkFrame):
     """Clickable row in the vault list."""
 
@@ -150,18 +190,11 @@ class SnippetRow(ctk.CTkFrame):
         self.snippet_id = snippet_id
         self._on_select = on_select
         self._selected = False
-        self._full_title = title
-        self._measure = tkfont.Font(family=FONT_SEMIBOLD, size=13)
 
-        self._title = ctk.CTkLabel(
-            self,
-            text=title,
-            font=(FONT_SEMIBOLD, 13),
-            text_color=TEXT_PRIMARY,
-            anchor="w",
+        self._title = EllipsisLabel(
+            self, title, FONT_SEMIBOLD, 13, TEXT_PRIMARY, BG_ELEVATED
         )
         self._title.pack(fill="x", padx=14, pady=(9, 0))
-        self._title.bind("<Configure>", self._fit_title)
         self._meta = ctk.CTkLabel(
             self, text=meta, font=(FONT_FAMILY, 11), text_color=TEXT_SECONDARY, anchor="w"
         )
@@ -173,17 +206,6 @@ class SnippetRow(ctk.CTkFrame):
     def _handle_click(self, _event: tk.Event | None = None) -> None:
         self._on_select(self.snippet_id)
 
-    def _fit_title(self, event: tk.Event) -> None:
-        """Ellipsize the title to the width the row actually has."""
-        available = max(event.width - 8, 20)
-        text = self._full_title
-        if self._measure.measure(text) > available:
-            while text and self._measure.measure(text + "…") > available:
-                text = text[:-1]
-            text = text.rstrip() + "…"
-        if self._title.cget("text") != text:
-            self._title.configure(text=text)
-
     def set_selected(self, selected: bool) -> None:
         if selected == self._selected:
             return
@@ -193,7 +215,29 @@ class SnippetRow(ctk.CTkFrame):
             border_width=1 if selected else 0,
             border_color=ACCENT_BORDER,
         )
-        self._title.configure(text_color=ACCENT_START if selected else TEXT_PRIMARY)
+        self._title.configure(
+            fg=ACCENT_START if selected else TEXT_PRIMARY,
+            bg=SELECTED_BG if selected else BG_ELEVATED,
+        )
+
+
+class Debouncer:
+    """Runs a callback once typing has paused."""
+
+    def __init__(self, widget: tk.Misc, callback: Callable[[], None], delay_ms: int = 200):
+        self._widget = widget
+        self._callback = callback
+        self._delay = delay_ms
+        self._job: str | None = None
+
+    def __call__(self, *_args) -> None:
+        if self._job is not None:
+            self._widget.after_cancel(self._job)
+        self._job = self._widget.after(self._delay, self._fire)
+
+    def _fire(self) -> None:
+        self._job = None
+        self._callback()
 
 
 class StatusLabel(ctk.CTkLabel):

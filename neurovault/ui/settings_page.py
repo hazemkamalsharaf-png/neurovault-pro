@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import threading
 import tkinter as tk
+from datetime import date
+from tkinter import filedialog
 
 import customtkinter as ctk
 
@@ -53,101 +56,9 @@ class SettingsFrame(ctk.CTkFrame):
             text_color=TEXT_SECONDARY,
         ).pack(anchor="w", padx=40, pady=(2, 14))
 
-        # -- LLM connection -------------------------------------------------
-        llm_card = SectionCard(self, "LLM Connection")
-        llm_card.pack(fill="x", padx=40, pady=(0, 12))
-
-        ctk.CTkLabel(
-            llm_card,
-            text="OpenAI-compatible endpoint (LM Studio, llama.cpp, …)",
-            font=(FONT_SEMIBOLD, 12),
-            text_color=TEXT_SECONDARY,
-        ).pack(anchor="w", padx=24, pady=(8, 4))
-
-        self.endpoint_var = tk.StringVar(value=self._settings.get_endpoint())
-        ctk.CTkEntry(
-            llm_card,
-            textvariable=self.endpoint_var,
-            height=44,
-            corner_radius=10,
-            fg_color=BG_ELEVATED,
-            border_width=1,
-            border_color=BORDER_SUBTLE,
-            placeholder_text="http://127.0.0.1:1234/v1",
-        ).pack(fill="x", padx=24, pady=(0, 14))
-
-        # -- AI parameters --------------------------------------------------
-        ai_card = SectionCard(self, "AI Parameters")
-        ai_card.pack(fill="x", padx=40, pady=(0, 12))
-
-        row = ctk.CTkFrame(ai_card, fg_color="transparent")
-        row.pack(fill="x", padx=24, pady=(8, 10))
-
-        self.temp_entry, self.temp_var = self._number_field(
-            row, "Temperature", str(self._settings.get_temperature()), "0.0 – 2.0"
-        )
-        self.tokens_entry, self.tokens_var = self._number_field(
-            row, "Max tokens", str(self._settings.get_max_tokens()), "64 – 8192", padx=16
-        )
-        self.timeout_entry, self.timeout_var = self._number_field(
-            row, "Timeout (s)", str(self._settings.get_request_timeout()), "5 – 600", padx=16
-        )
-
-        history_row = ctk.CTkFrame(ai_card, fg_color="transparent")
-        history_row.pack(fill="x", padx=24, pady=(0, 12))
-        self.history_entry, self.history_var = self._number_field(
-            history_row,
-            "Chat history limit (messages sent as context)",
-            str(self._settings.get_chat_history_limit()),
-            "1 – 500",
-            expand=False,
-            width=220,
-        )
-
-        # -- Storage --------------------------------------------------------
-        storage = SectionCard(self, "Local Storage")
-        storage.pack(fill="x", padx=40, pady=(0, 12))
-
-        ctk.CTkLabel(
-            storage,
-            text=f"Database: {paths.db_path()}",
-            font=(FONT_FAMILY, 11),
-            text_color=TEXT_SECONDARY,
-            anchor="w",
-        ).pack(fill="x", padx=24, pady=(8, 2))
-        ctk.CTkLabel(
-            storage,
-            text=f"Settings: {paths.settings_path()}",
-            font=(FONT_FAMILY, 11),
-            text_color=TEXT_SECONDARY,
-            anchor="w",
-        ).pack(fill="x", padx=24, pady=(0, 2))
-        ctk.CTkLabel(
-            storage,
-            text=f"NeuroVault Pro v{__version__}",
-            font=(FONT_FAMILY, 11),
-            text_color=TEXT_MUTED,
-            anchor="w",
-        ).pack(fill="x", padx=24, pady=(0, 6))
-
-        ctk.CTkButton(
-            storage,
-            text="Open Data Folder",
-            font=(FONT_SEMIBOLD, 12),
-            fg_color="transparent",
-            hover_color=BG_ELEVATED,
-            corner_radius=10,
-            height=38,
-            width=150,
-            border_width=1,
-            border_color=BORDER_SUBTLE,
-            text_color=TEXT_SECONDARY,
-            command=self._open_data_folder,
-        ).pack(anchor="w", padx=24, pady=(0, 14))
-
-        # -- Actions --------------------------------------------------------
+        # -- Actions (always visible) --------------------------------------------------------
         actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.pack(fill="x", padx=40, pady=(0, 8))
+        actions.pack(side="bottom", fill="x", padx=40, pady=(8, 20))
 
         self.test_btn = ctk.CTkButton(
             actions,
@@ -179,8 +90,129 @@ class SettingsFrame(ctk.CTkFrame):
         )
         self.save_btn.pack(side="left", padx=(12, 0))
 
-        self.status_lbl = StatusLabel(self)
-        self.status_lbl.pack(fill="x", padx=40, pady=(4, 24))
+        self.status_lbl = StatusLabel(actions)
+        self.status_lbl.pack(side="left", fill="x", expand=True, padx=(16, 0))
+
+        body = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        body.pack(fill="both", expand=True, padx=(30, 14))
+
+        # -- LLM connection -------------------------------------------------
+        llm_card = SectionCard(body, "LLM Connection")
+        llm_card.pack(fill="x", padx=10, pady=(0, 12))
+
+        ctk.CTkLabel(
+            llm_card,
+            text="OpenAI-compatible endpoint (LM Studio, llama.cpp, …)",
+            font=(FONT_SEMIBOLD, 12),
+            text_color=TEXT_SECONDARY,
+        ).pack(anchor="w", padx=24, pady=(8, 4))
+
+        self.endpoint_var = tk.StringVar(value=self._settings.get_endpoint())
+        ctk.CTkEntry(
+            llm_card,
+            textvariable=self.endpoint_var,
+            height=44,
+            corner_radius=10,
+            fg_color=BG_ELEVATED,
+            border_width=1,
+            border_color=BORDER_SUBTLE,
+            placeholder_text="http://127.0.0.1:1234/v1",
+        ).pack(fill="x", padx=24, pady=(0, 10))
+
+        model_row = ctk.CTkFrame(llm_card, fg_color="transparent")
+        model_row.pack(fill="x", padx=24, pady=(0, 14))
+        ctk.CTkLabel(
+            model_row,
+            text="Model name (empty = the loaded model)",
+            font=(FONT_SEMIBOLD, 12),
+            text_color=TEXT_SECONDARY,
+        ).pack(side="left", padx=(0, 12))
+        self.model_var = tk.StringVar(value=self._settings.get_model())
+        ctk.CTkEntry(
+            model_row,
+            textvariable=self.model_var,
+            height=34,
+            corner_radius=10,
+            fg_color=BG_ELEVATED,
+            border_width=1,
+            border_color=BORDER_SUBTLE,
+        ).pack(side="left", fill="x", expand=True)
+
+        # -- AI parameters --------------------------------------------------
+        ai_card = SectionCard(body, "AI Parameters")
+        ai_card.pack(fill="x", padx=10, pady=(0, 12))
+
+        row = ctk.CTkFrame(ai_card, fg_color="transparent")
+        row.pack(fill="x", padx=24, pady=(8, 10))
+
+        self.temp_entry, self.temp_var = self._number_field(
+            row, "Temperature", str(self._settings.get_temperature()), "0.0 – 2.0"
+        )
+        self.tokens_entry, self.tokens_var = self._number_field(
+            row, "Max tokens", str(self._settings.get_max_tokens()), "64 – 8192", padx=16
+        )
+        self.timeout_entry, self.timeout_var = self._number_field(
+            row, "Timeout (s)", str(self._settings.get_request_timeout()), "5 – 600", padx=16
+        )
+
+        history_row = ctk.CTkFrame(ai_card, fg_color="transparent")
+        history_row.pack(fill="x", padx=24, pady=(0, 12))
+        self.history_entry, self.history_var = self._number_field(
+            history_row,
+            "Chat history limit (messages sent as context)",
+            str(self._settings.get_chat_history_limit()),
+            "1 – 500",
+            expand=False,
+            width=220,
+        )
+
+        # -- Storage --------------------------------------------------------
+        storage = SectionCard(body, "Local Storage")
+        storage.pack(fill="x", padx=10, pady=(0, 12))
+
+        ctk.CTkLabel(
+            storage,
+            text=f"Database: {paths.db_path()}",
+            font=(FONT_FAMILY, 11),
+            text_color=TEXT_SECONDARY,
+            anchor="w",
+        ).pack(fill="x", padx=24, pady=(8, 2))
+        ctk.CTkLabel(
+            storage,
+            text=f"Settings: {paths.settings_path()}",
+            font=(FONT_FAMILY, 11),
+            text_color=TEXT_SECONDARY,
+            anchor="w",
+        ).pack(fill="x", padx=24, pady=(0, 2))
+        ctk.CTkLabel(
+            storage,
+            text=f"NeuroVault Pro v{__version__}",
+            font=(FONT_FAMILY, 11),
+            text_color=TEXT_MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=24, pady=(0, 6))
+
+        storage_row = ctk.CTkFrame(storage, fg_color="transparent")
+        storage_row.pack(fill="x", padx=24, pady=(0, 14))
+        for text, command in (
+            ("Open Data Folder", self._open_data_folder),
+            ("Back Up Database", self._backup),
+            ("Export as JSON", self._export),
+        ):
+            ctk.CTkButton(
+                storage_row,
+                text=text,
+                font=(FONT_SEMIBOLD, 12),
+                fg_color="transparent",
+                hover_color=BG_ELEVATED,
+                corner_radius=10,
+                height=38,
+                width=150,
+                border_width=1,
+                border_color=BORDER_SUBTLE,
+                text_color=TEXT_SECONDARY,
+                command=command,
+            ).pack(side="left", padx=(0, 10))
 
     # -- helpers ------------------------------------------------------------
 
@@ -220,13 +252,13 @@ class SettingsFrame(ctk.CTkFrame):
             border_color=BORDER_SUBTLE,
             placeholder_text=placeholder,
         )
-        entry.pack(fill="x" if expand else None, pady=(4, 0))
+        entry.pack(fill="x" if expand else None, anchor="w", pady=(4, 0))
         return entry, var
 
     def _read_int(self, var: tk.StringVar, label: str) -> int:
         try:
             return int(float(var.get().strip()))
-        except (ValueError, tk.TclError) as exc:
+        except (ValueError, OverflowError, tk.TclError) as exc:
             raise ValueError(f"{label} must be a number.") from exc
 
     def _read_float(self, var: tk.StringVar, label: str) -> float:
@@ -280,6 +312,7 @@ class SettingsFrame(ctk.CTkFrame):
             return
 
         self._settings.set_llm_endpoint(endpoint)
+        self._settings.set_model(self.model_var.get())
         self._settings.set_temperature(temperature)
         self._settings.set_max_tokens(max_tokens)
         self._settings.set_request_timeout(timeout)
@@ -299,6 +332,34 @@ class SettingsFrame(ctk.CTkFrame):
         self.history_var.set(str(self._settings.get_chat_history_limit()))
 
         self.status_lbl.show(f"Settings saved to {self._settings.path}", STATUS_OK)
+
+    def _backup(self) -> None:
+        target = filedialog.asksaveasfilename(
+            title="Back up the database",
+            defaultextension=".db",
+            initialfile=f"neurovault-{date.today():%Y-%m-%d}.db",
+            filetypes=[("SQLite database", "*.db")],
+        )
+        if target:
+            self._run_storage(lambda: f"Backup saved to {self._db.backup(target)}")
+
+    def _export(self) -> None:
+        target = filedialog.asksaveasfilename(
+            title="Export snippets",
+            defaultextension=".json",
+            initialfile=f"neurovault-{date.today():%Y-%m-%d}.json",
+            filetypes=[("JSON", "*.json")],
+        )
+        if target:
+            self._run_storage(
+                lambda: f"{self._db.export_json(target)} snippets exported to {target}"
+            )
+
+    def _run_storage(self, action) -> None:
+        try:
+            self.status_lbl.show(action(), STATUS_OK)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.status_lbl.show(f"Could not write the file: {exc}", STATUS_ERR)
 
     def _open_data_folder(self) -> None:
         target = paths.data_dir()

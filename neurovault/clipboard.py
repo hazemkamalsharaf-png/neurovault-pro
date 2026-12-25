@@ -19,6 +19,14 @@ from typing import Callable, Optional, Protocol
 logger = logging.getLogger(__name__)
 
 CF_UNICODETEXT = 13
+
+# Password managers set one of these on anything that must not be recorded.
+PRIVATE_FORMATS = (
+    "ExcludeClipboardContentFromMonitorProcessing",
+    "Clipboard Viewer Ignore",
+)
+# This one carries a DWORD; zero means "do not keep this in a history".
+HISTORY_FORMAT = "CanIncludeInClipboardHistory"
 DEFAULT_POLL_SECONDS = 0.6
 MAX_CLIP_CHARS = 100_000
 OPEN_ATTEMPTS = 5
@@ -56,6 +64,15 @@ class _Win32Clipboard:
         self._user32.GetClipboardSequenceNumber.argtypes = []
         self._user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
 
+        self._user32.RegisterClipboardFormatW.argtypes = [wintypes.LPCWSTR]
+        self._user32.RegisterClipboardFormatW.restype = wintypes.UINT
+        self._user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        self._user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        self._private = [
+            self._user32.RegisterClipboardFormatW(name) for name in PRIVATE_FORMATS
+        ]
+        self._history = self._user32.RegisterClipboardFormatW(HISTORY_FORMAT)
+
         self._kernel32.GlobalLock.argtypes = [wintypes.HANDLE]
         self._kernel32.GlobalLock.restype = ctypes.c_void_p
         self._kernel32.GlobalUnlock.argtypes = [wintypes.HANDLE]
@@ -63,6 +80,22 @@ class _Win32Clipboard:
 
     def sequence(self) -> int:
         return int(self._user32.GetClipboardSequenceNumber())
+
+    def _is_private(self) -> bool:
+        """True when the owner asked not to be recorded (clipboard is open)."""
+        available = self._user32.IsClipboardFormatAvailable
+        if any(fmt and available(fmt) for fmt in self._private):
+            return True
+        if not (self._history and available(self._history)):
+            return False
+        handle = self._user32.GetClipboardData(self._history)
+        pointer = self._kernel32.GlobalLock(handle) if handle else None
+        if not pointer:
+            return True  # the flag is there but unreadable: stay on the safe side
+        try:
+            return ctypes.cast(pointer, ctypes.POINTER(wintypes.DWORD))[0] == 0
+        finally:
+            self._kernel32.GlobalUnlock(handle)
 
     def read_text(self) -> Optional[str]:
         for _ in range(OPEN_ATTEMPTS):
@@ -73,6 +106,8 @@ class _Win32Clipboard:
             return None
 
         try:
+            if self._is_private():
+                return None
             handle = self._user32.GetClipboardData(CF_UNICODETEXT)
             if not handle:
                 return None

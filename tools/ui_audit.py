@@ -70,7 +70,8 @@ def audit(app, size: str) -> list[str]:
                     f"[{size}/{name}] {widget_class} overflows horizontally: "
                     f"x={x} w={width} parent_w={p_width}"
                 )
-            if y + height > p_height + 2:
+            scrolls = parent.winfo_class() == "Canvas"  # taller content is the point
+            if y + height > p_height + 2 and not scrolls:
                 problems.append(
                     f"[{size}/{name}] {widget_class} overflows vertically: "
                     f"y={y} h={height} parent_h={p_height}"

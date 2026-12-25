@@ -15,6 +15,7 @@ class AppSettingsTests(unittest.TestCase):
         settings = AppSettings()
         self.assertEqual(settings.llm_endpoint, "http://127.0.0.1:1234/v1")
         self.assertEqual(settings.max_tokens, 1024)
+        self.assertFalse(settings.clipboard_enabled)  # recording is opt-in
 
     def test_clamping_on_construction(self) -> None:
         settings = AppSettings(temperature=9, max_tokens=1, request_timeout=0)

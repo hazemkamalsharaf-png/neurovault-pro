@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import tkinter as tk
 from typing import Optional
 
 import customtkinter as ctk
 
+from ..analysis import analyze_snippet
+from ..languages import LANGUAGES
 from ..theme import (
     ACCENT_START,
     BG_BASE,
@@ -20,6 +21,7 @@ from ..theme import (
     MONO_FAMILY,
     STATUS_ERR,
     STATUS_OK,
+    STATUS_WARN,
     TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
@@ -27,20 +29,6 @@ from ..theme import (
 from ..widgets import GlowBadge, SectionCard, StatusLabel, UiDispatcher
 
 logger = logging.getLogger(__name__)
-
-LANGUAGES = [
-    "python",
-    "javascript",
-    "typescript",
-    "html",
-    "css",
-    "sql",
-    "bash",
-    "json",
-    "markdown",
-    "plaintext",
-]
-
 
 class DashboardFrame(ctk.CTkFrame):
     """Editor for new snippets plus a live knowledge-base counter."""
@@ -51,7 +39,6 @@ class DashboardFrame(ctk.CTkFrame):
         self._worker = worker
         self._dispatcher = dispatcher
         self._busy = False
-        self._pending: dict[str, bool] = {}
 
         # -- Header ---------------------------------------------------------
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -195,53 +182,21 @@ class DashboardFrame(ctk.CTkFrame):
         self.status_lbl.show(
             f"Snippet saved (id={snippet_id}). Asking the local model…", ACCENT_START
         )
-        self._pending = {"summary": False, "tags": False}
-
-        self._worker.summarize(
-            content, self._summary_callback(snippet_id, title)
+        analyze_snippet(
+            self._db, self._worker, self._dispatcher, snippet_id, content,
+            lambda error: self._analysis_done(title, error),
         )
-        self._worker.auto_tag(content, self._tags_callback(snippet_id, title))
 
-    def _summary_callback(self, snippet_id: int, title: str):
-        def callback(result: str, error: Optional[str]) -> None:
-            self._dispatcher.post(self._apply_summary, snippet_id, title, result, error)
-
-        return callback
-
-    def _tags_callback(self, snippet_id: int, title: str):
-        def callback(result: str, error: Optional[str]) -> None:
-            self._dispatcher.post(self._apply_tags, snippet_id, title, result, error)
-
-        return callback
-
-    def _apply_summary(
-        self, snippet_id: int, title: str, result: str, error: Optional[str]
-    ) -> None:
+    def _analysis_done(self, title: str, error: Optional[str]) -> None:
+        self._set_busy(False)
+        self.status_badge.set_status("Ready", STATUS_OK)
         if error:
-            logger.warning("Summary failed: %s", error)
+            self.status_lbl.show(
+                f"'{title}' is saved, but the AI analysis failed: {error} "
+                "Use Re-analyse in The Vault to try again.",
+                STATUS_WARN,
+            )
         else:
-            self._db.update_snippet_summary(snippet_id, result)
-        self._mark_done("summary", title)
-
-    def _apply_tags(
-        self, snippet_id: int, title: str, result: str, error: Optional[str]
-    ) -> None:
-        if error:
-            logger.warning("Tagging failed: %s", error)
-        else:
-            try:
-                tags = json.loads(result)
-                if isinstance(tags, list):
-                    self._db.set_tags_for_snippet(snippet_id, tags)
-            except (ValueError, TypeError):
-                logger.warning("Could not parse tags: %r", result)
-        self._mark_done("tags", title)
-
-    def _mark_done(self, key: str, title: str) -> None:
-        self._pending[key] = True
-        if all(self._pending.values()):
-            self._set_busy(False)
-            self.status_badge.set_status("Ready", STATUS_OK)
             self.status_lbl.show(f"'{title}' saved and analysed.", STATUS_OK)
 
     def _set_busy(self, busy: bool) -> None:
@@ -251,5 +206,5 @@ class DashboardFrame(ctk.CTkFrame):
     def _on_clear(self) -> None:
         self.title_entry.delete(0, "end")
         self.content_text.delete("1.0", "end")
-        self.status_lbl.show("")
-        self.status_badge.set_status("Ready", STATUS_OK)
+        if not self._busy:
+            self.status_lbl.show("")

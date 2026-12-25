@@ -6,6 +6,8 @@ talk to the database.  Reads use short-lived connections with WAL enabled.
 
 from __future__ import annotations
 
+import json
+import math
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -67,6 +69,12 @@ _SNIPPET_COLUMNS_FULL = "id, title, language, content, summary, created_at"
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def like_pattern(term: str) -> str:
+    """``%term%`` with LIKE wildcards inside *term* taken literally."""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 class DbManager:
@@ -148,6 +156,21 @@ class DbManager:
             )
             conn.commit()
 
+    def update_snippet(
+        self, snippet_id: int, title: str, language: str, content: str
+    ) -> None:
+        """Store an edited snippet; the summary and tags are left alone."""
+        with self._lock, self._connection() as conn:
+            conn.execute(
+                "UPDATE snippets SET title = ?, language = ?, content = ? WHERE id = ?",
+                (
+                    title.strip() or "Untitled",
+                    (language or "plaintext").strip().lower(),
+                    content,
+                    snippet_id,
+                ),
+            )
+
     def get_snippet(self, snippet_id: int) -> Optional[dict]:
         with self._connection() as conn:
             row = conn.execute(
@@ -188,9 +211,10 @@ class DbManager:
         conditions: list[str] = []
         params: list[str] = []
         for term in terms:
-            pattern = f"%{term}%"
+            pattern = like_pattern(term)
             conditions.append(
-                "(title LIKE ? OR summary LIKE ? OR content LIKE ?)"
+                "(title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' "
+                "OR content LIKE ? ESCAPE '\\')"
             )
             params.extend([pattern, pattern, pattern])
 
@@ -203,6 +227,42 @@ class DbManager:
         with self._connection() as conn:
             rows = conn.execute(sql, params).fetchall()
             return [dict(row) for row in rows]
+
+    def rank_snippets(self, keywords: Iterable[str], limit: int = 5) -> list[dict]:
+        """Best matches for *keywords*, most relevant first.
+
+        Rare words weigh more than common ones, and a hit in the title or tags
+        counts more than one buried in the content.  Matching is by substring,
+        so Arabic words with attached particles are found too.
+        """
+        terms = list(dict.fromkeys(k.lower() for k in keywords if k.strip()))
+        rows = self.search_snippets(" ".join(terms), match="any") if terms else []
+        if not rows:
+            return []
+        with self._connection() as conn:
+            tags: dict[int, str] = {}
+            for row in conn.execute("SELECT snippet_id, tag_name FROM tags"):
+                tags[row[0]] = f"{tags.get(row[0], '')} {row[1]}"
+            total = int(conn.execute("SELECT COUNT(*) FROM snippets").fetchone()[0])
+
+        scores = [0.0] * len(rows)
+        for term in terms:
+            hits = []
+            for index, row in enumerate(rows):
+                count = row["content"].lower().count(term)
+                hit = math.log1p(count)
+                hit += 4.0 * (term in row["title"].lower())
+                hit += 3.0 * (term in tags.get(row["id"], ""))
+                hit += 1.5 * (term in row["summary"].lower())
+                if hit:
+                    hits.append((index, hit))
+            if hits:
+                weight = math.log(1 + total / len(hits))
+                for index, hit in hits:
+                    scores[index] += weight * hit
+        # ``rows`` is newest first and the sort is stable, so ties favour recent ones.
+        order = sorted(range(len(rows)), key=lambda i: -scores[i])
+        return [rows[i] for i in order[: int(limit)]]
 
     def recent_snippets(self, limit: int = 10) -> list[dict]:
         with self._connection() as conn:
@@ -249,14 +309,19 @@ class DbManager:
 
     # -- chat history -------------------------------------------------------
 
-    def append_chat_message(self, role: str, content: str) -> None:
+    def append_chat_message(self, role: str, content: str) -> int:
         with self._lock, self._connection() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 "INSERT INTO chat_history (role, content, timestamp) "
                 "VALUES (?, ?, ?)",
                 (role, content, _utc_now()),
             )
             conn.commit()
+            return int(cursor.lastrowid)
+
+    def delete_chat_message(self, message_id: int) -> None:
+        with self._lock, self._connection() as conn:
+            conn.execute("DELETE FROM chat_history WHERE id = ?", (message_id,))
 
     def get_chat_history(self, limit: int = 50) -> list[dict]:
         """Return the *latest* ``limit`` messages in chronological order."""
@@ -320,8 +385,8 @@ class DbManager:
         if terms:
             conditions = []
             for term in terms:
-                conditions.append("content LIKE ?")
-                params.append(f"%{term}%")
+                conditions.append("content LIKE ? ESCAPE '\\'")
+                params.append(like_pattern(term))
             sql += " WHERE " + " AND ".join(conditions)
         sql += " ORDER BY pinned DESC, id DESC LIMIT ?"
         params.append(int(limit))
@@ -370,3 +435,38 @@ class DbManager:
             sql += " WHERE pinned = 1"
         with self._connection() as conn:
             return int(conn.execute(sql).fetchone()[0])
+
+    # -- backup -------------------------------------------------------------
+
+    def backup(self, target: str | Path) -> Path:
+        """Copy the whole database safely, even while it is in use."""
+        target = Path(target)
+        if target.resolve() == self._db_path.resolve():
+            raise ValueError("Choose a file other than the live database.")
+        source, copy = self.connect(), sqlite3.connect(str(target))
+        try:
+            source.backup(copy)
+        finally:
+            copy.close()
+            source.close()
+        return target
+
+    def export_json(self, target: str | Path) -> int:
+        """Write every snippet with its tags as JSON; returns how many."""
+        with self._connection() as conn:
+            rows = [
+                dict(row)
+                for row in conn.execute(
+                    f"SELECT {_SNIPPET_COLUMNS_FULL} FROM snippets ORDER BY id"
+                )
+            ]
+            tags: dict[int, list[str]] = {}
+            for row in conn.execute(
+                "SELECT snippet_id, tag_name FROM tags ORDER BY tag_name"
+            ):
+                tags.setdefault(row[0], []).append(row[1])
+        for row in rows:
+            row["tags"] = tags.get(row["id"], [])
+        with open(target, "w", encoding="utf-8") as handle:
+            json.dump({"snippets": rows}, handle, ensure_ascii=False, indent=2)
+        return len(rows)

@@ -24,7 +24,8 @@ _DEFAULTS: dict[str, Any] = {
     "max_tokens": 1024,
     "request_timeout": 180,
     "chat_history_limit": 50,
-    "clipboard_enabled": True,
+    "clipboard_enabled": False,  # opt-in: the history is stored unencrypted
+    "llm_model": "",  # empty = whatever the server has loaded
 }
 
 
@@ -45,8 +46,11 @@ class AppSettings:
     # Clipboard
     clipboard_enabled: bool = _DEFAULTS["clipboard_enabled"]
 
+    llm_model: str = _DEFAULTS["llm_model"]
+
     def __post_init__(self) -> None:
         self.llm_endpoint = (self.llm_endpoint or DEFAULT_ENDPOINT).strip()
+        self.llm_model = (self.llm_model or "").strip()
         self.clipboard_enabled = bool(self.clipboard_enabled)
         self.temperature = _clamp(float(self.temperature), 0.0, 2.0)
         self.max_tokens = int(_clamp(int(self.max_tokens), 64, 8192))
@@ -69,8 +73,8 @@ class AppSettings:
             if key not in known:
                 continue
             try:
-                if key == "llm_endpoint":
-                    kwargs[key] = str(value)
+                if key in ("llm_endpoint", "llm_model"):
+                    kwargs[key] = str(value or "")
                 elif key == "clipboard_enabled":
                     if isinstance(value, str):
                         kwargs[key] = value.strip().lower() in {"1", "true", "yes", "on"}
@@ -80,7 +84,7 @@ class AppSettings:
                     kwargs[key] = float(value)
                 else:
                     kwargs[key] = int(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 logger.warning("Ignoring invalid setting %s=%r", key, value)
         return cls(**kwargs)
 
@@ -141,6 +145,9 @@ class SettingsManager:
     def get_endpoint(self) -> str:
         return self._settings.llm_endpoint
 
+    def get_model(self) -> str:
+        return self._settings.llm_model
+
     def get_temperature(self) -> float:
         return self._settings.temperature
 
@@ -163,6 +170,10 @@ class SettingsManager:
         if not value:
             raise ValueError("endpoint cannot be empty")
         self._settings.llm_endpoint = value
+        self._notify()
+
+    def set_model(self, value: str) -> None:
+        self._settings.llm_model = (value or "").strip()
         self._notify()
 
     def set_temperature(self, value: float) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import logging.handlers
 import os
 import sys
 from pathlib import Path
@@ -34,9 +35,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def _setup_logging(debug: bool) -> None:
     paths.ensure_dirs()
     handlers: list[logging.Handler] = [
-        logging.FileHandler(paths.log_dir() / "neurovault.log", encoding="utf-8"),
-        logging.StreamHandler(sys.stdout),
+        logging.handlers.RotatingFileHandler(
+            paths.log_dir() / "neurovault.log",
+            maxBytes=2_000_000,
+            backupCount=2,
+            encoding="utf-8",
+        ),
     ]
+    if sys.stdout is not None:  # a windowed .exe has no console
+        handlers.append(logging.StreamHandler(sys.stdout))
     logging.basicConfig(
         level=logging.DEBUG if debug else logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
