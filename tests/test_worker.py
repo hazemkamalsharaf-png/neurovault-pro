@@ -8,6 +8,7 @@ from typing import Optional
 
 from neurovault import llm
 from neurovault.worker import (
+    CHAT_SYSTEM_PROMPT,
     SUMMARIZE_PROMPT,
     TAG_PROMPT,
     AiTask,
@@ -92,6 +93,21 @@ class AiWorkerTests(unittest.TestCase):
         sent = client.calls[0]["messages"]
         self.assertEqual(sent[0]["role"], "system")
         self.assertEqual(sent[-1]["content"], "what is in my vault?")
+
+    def test_chat_keeps_instructions_when_context_is_present(self) -> None:
+        client = StubClient(reply="Answer")
+        worker = self._worker_with(client)
+        messages = [
+            {"role": "system", "content": "Relevant snippets: CONTEXT"},
+            {"role": "user", "content": "q"},
+        ]
+
+        worker._process(make_task(TaskType.CHAT, json.dumps(messages)))
+
+        sent = client.calls[0]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["system", "user"])
+        self.assertIn(CHAT_SYSTEM_PROMPT, sent[0]["content"])
+        self.assertIn("CONTEXT", sent[0]["content"])
 
     def test_llm_error_is_returned_as_message(self) -> None:
         client = StubClient(error=llm.LlmError("LM Studio is not reachable."))

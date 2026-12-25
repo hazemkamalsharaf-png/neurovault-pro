@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,53 @@ class DbManagerTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
+
+    # -- ranking and export ------------------------------------------------
+
+    def test_ranking_prefers_relevance_over_recency(self) -> None:
+        best = self.db.save_snippet("SQLite WAL", "python", "sqlite wal python locking")
+        for index in range(8):
+            self.db.save_snippet(f"Hello {index}", "python", "print('python')")
+        ranked = self.db.rank_snippets(["sqlite", "wal", "python"], limit=5)
+        self.assertEqual(ranked[0]["id"], best)
+        self.assertEqual(len(ranked), 5)
+        self.assertEqual(self.db.rank_snippets([]), [])
+
+    def test_ranking_finds_arabic_words_with_attached_particles(self) -> None:
+        wanted = self.db.save_snippet("ملاحظات", "plaintext", "خطوات الترجمة الأدبية")
+        self.db.save_snippet("آخر", "plaintext", "كلام عام")
+        self.assertEqual(self.db.rank_snippets(["ترجمة"])[0]["id"], wanted)
+
+    def test_search_treats_wildcards_literally(self) -> None:
+        self.db.save_snippet("Plain", "python", "nothing here")
+        wanted = self.db.save_snippet("Rate", "python", "a 100% rate")
+        self.assertEqual([r["id"] for r in self.db.search_snippets("%")], [wanted])
+        self.assertEqual(self.db.search_snippets("_"), [])
+
+    def test_update_keeps_summary_and_tags(self) -> None:
+        snippet_id = self.db.save_snippet("Old", "python", "old", "summary")
+        self.db.set_tags_for_snippet(snippet_id, ["tag"])
+        self.db.update_snippet(snippet_id, "New", "SQL", "new")
+        snippet = self.db.get_snippet(snippet_id)
+        assert snippet is not None
+        self.assertEqual(
+            (snippet["title"], snippet["language"], snippet["content"], snippet["summary"]),
+            ("New", "sql", "new", "summary"),
+        )
+        self.assertEqual(self.db.get_tags_for_snippet(snippet_id), ["tag"])
+
+    def test_backup_and_json_export(self) -> None:
+        snippet_id = self.db.save_snippet("ملاحظة", "python", "content")
+        self.db.set_tags_for_snippet(snippet_id, ["a", "b"])
+        root = Path(self._tmp.name)
+        copy = DbManager(self.db.backup(root / "copy.db"))
+        self.assertEqual(copy.count_snippets(), 1)
+        self.assertEqual(self.db.export_json(root / "out.json"), 1)
+        data = json.loads((root / "out.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["snippets"][0]["title"], "ملاحظة")
+        self.assertEqual(data["snippets"][0]["tags"], ["a", "b"])
+        with self.assertRaises(ValueError):
+            self.db.backup(self.db.path)
 
     # -- snippets -----------------------------------------------------------
 

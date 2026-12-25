@@ -21,7 +21,6 @@ from ..theme import (
     STATUS_ERR,
     STATUS_OK,
     STATUS_WARN,
-    TEXT_MUTED,
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
@@ -38,18 +37,69 @@ STOPWORDS = {
     "does", "did", "are", "was", "were", "can", "you", "your", "about",
     "from", "into", "use", "using", "code", "snippet", "snippets", "have",
     "has", "any", "all", "not", "but", "they", "them", "our", "out",
+    # Arabic, including common Egyptian forms
+    "في", "من", "على", "الى", "إلى", "عن", "مع", "هذا", "هذه", "ذلك", "التي", "الذي",
+    "كيف", "ماذا", "لماذا", "متى", "اين", "أين", "هل", "كان", "كانت", "عند", "بعد",
+    "قبل", "كل", "بعض", "غير", "لكن", "ازاي", "إزاي", "ايه", "إيه", "ليه", "فين",
+    "كده", "كدا", "عشان", "علشان", "بتاع", "بتاعة", "بتاعي", "عايز", "عاوز", "اللي",
+    "ده", "دي", "دول", "مش", "انا", "أنا", "انت", "أنت", "اعمل", "أعمل", "ممكن",
+    "الكود", "كود",
 }
+
+# Longest first. The article is dropped so "الترجمة" also finds "ترجمة".
+_ARTICLES = ("وال", "بال", "فال", "كال", "ال", "لل")
 
 
 def extract_keywords(text: str, limit: int = 12) -> list[str]:
     """Pull meaningful search terms out of a natural-language question."""
-    words = re.findall(r"[\w\u0600-\u06ff-]+", text.lower())
+    words = re.findall(r"[\w\u064b-\u0652-]+", text.lower())
     keywords: list[str] = []
     for word in words:
-        if len(word) < 3 or word in STOPWORDS or word in keywords:
+        if len(word) < 3 or word in STOPWORDS:
             continue
-        keywords.append(word)
+        for article in _ARTICLES:
+            if word.startswith(article) and len(word) - len(article) >= 3:
+                word = word[len(article):]
+                break
+        if word not in keywords and word not in STOPWORDS:
+            keywords.append(word)
     return keywords[:limit]
+
+
+def best_excerpt(body: str, keywords: list[str], size: int) -> str:
+    """The *size* characters of *body* that mention the most keywords."""
+    body = body.strip()
+    if len(body) <= size:
+        return body
+    lower = body.lower()
+    best_start, best_score = 0, (0, 0)
+    step = max(1, size // 2)
+    for start in range(0, len(body), step):
+        window = lower[start:start + size]
+        counts = [window.count(word) for word in keywords]
+        score = (sum(1 for count in counts if count), sum(counts))
+        if score > best_score:
+            best_start, best_score = start, score
+    excerpt = body[best_start:best_start + size].strip()
+    lead = "… " if best_start else ""
+    return lead + excerpt + (" …" if best_start + size < len(body) else "")
+
+
+def model_turns(messages: list[dict], limit: int) -> list[dict]:
+    """The latest messages as strict user/assistant turns, ending with a user.
+
+    Chat templates reject two questions in a row, which is what an unanswered
+    question from an earlier session looks like.
+    """
+    turns: list[dict] = []
+    for message in messages:
+        if turns and turns[-1]["role"] == message["role"]:
+            turns.pop()
+        turns.append(message)
+    turns = turns[-limit:]
+    while turns and turns[0]["role"] != "user":
+        turns.pop(0)
+    return turns
 
 
 class ChatFrame(ctk.CTkFrame):
@@ -64,6 +114,8 @@ class ChatFrame(ctk.CTkFrame):
         self._messages: list[dict] = []
         self._sending = False
         self._checking_status = False
+        self._status_job: str | None = None
+        self._conversation = 0  # changes on Clear, so a late reply is dropped
 
         # -- Header ---------------------------------------------------------
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -150,7 +202,13 @@ class ChatFrame(ctk.CTkFrame):
     # -- status -------------------------------------------------------------
 
     def check_status(self) -> None:
-        """Ping the model off the UI thread and update the badge."""
+        """Ping the model off the UI thread and update the badge.
+
+        Exactly one poll is ever scheduled, however often the page is opened.
+        """
+        if self._status_job is not None:
+            self.after_cancel(self._status_job)
+        self._status_job = self.after(STATUS_POLL_MS, self.check_status)
         if self._checking_status:
             return
         self._checking_status = True
@@ -163,7 +221,6 @@ class ChatFrame(ctk.CTkFrame):
             self._dispatcher.post(self._apply_status, online)
 
         threading.Thread(target=probe, daemon=True, name="LlmStatus").start()
-        self.after(STATUS_POLL_MS, self.check_status)
 
     def _apply_status(self, online: bool) -> None:
         self._checking_status = False
@@ -200,12 +257,12 @@ class ChatFrame(ctk.CTkFrame):
         self.entry.delete(0, "end")
 
         self._messages.append({"role": "user", "content": text})
-        self._db.append_chat_message("user", text)
+        message_id = self._db.append_chat_message("user", text)
         self._append("user", text)
 
         self._trim_history()
         context = self._build_context(text)
-        messages = list(self._messages)
+        messages = model_turns(self._messages, self._history_limit())
         if context:
             messages.insert(
                 0,
@@ -216,15 +273,29 @@ class ChatFrame(ctk.CTkFrame):
             )
 
         self._set_sending(True)
-        self._append_system_note("Thinking…")
-        self._worker.chat(messages, self._on_reply)
+        self._show_thinking()
+        conversation = self._conversation
+        self._worker.chat(
+            messages,
+            lambda result, error: self._dispatcher.post(
+                self._finish_reply, conversation, message_id, result, error
+            ),
+        )
 
-    def _on_reply(self, result: str, error: Optional[str]) -> None:
-        self._dispatcher.post(self._finish_reply, result, error)
-
-    def _finish_reply(self, result: str, error: Optional[str]) -> None:
+    def _finish_reply(
+        self, conversation: int, message_id: int, result: str, error: Optional[str]
+    ) -> None:
         self._set_sending(False)
+        if conversation != self._conversation:
+            return  # the chat was cleared while the model was answering
+        self._hide_thinking()
         if error:
+            # Forget the unanswered question, but hand it back for another try.
+            question = self._messages.pop()["content"]
+            self._db.delete_chat_message(message_id)
+            if not self.entry.get().strip():
+                self.entry.delete(0, "end")
+                self.entry.insert(0, question)
             self._append("assistant", f"⚠ {error}")
             return
         self._messages.append({"role": "assistant", "content": result})
@@ -242,20 +313,20 @@ class ChatFrame(ctk.CTkFrame):
 
     def _build_context(self, question: str) -> str:
         keywords = extract_keywords(question)
-        results: list[dict] = []
-        if keywords:
-            results = self._db.search_snippets(" ".join(keywords), match="any")
+        results = self._db.rank_snippets(keywords, MAX_CONTEXT_SNIPPETS)
         if not results:
             return ""
 
         parts: list[str] = []
-        for snippet in results[:MAX_CONTEXT_SNIPPETS]:
+        for snippet in results:
             summary = (snippet.get("summary") or "").strip() or "no summary"
-            body = (snippet.get("content") or "").strip().replace("\n", " ")
+            body = best_excerpt(
+                snippet.get("content") or "", keywords, CONTENT_PREVIEW_CHARS
+            )
             parts.append(
                 f"### {snippet['title']} ({snippet['language']})\n"
                 f"Summary: {summary}\n"
-                f"Content: {body[:CONTENT_PREVIEW_CHARS]}"
+                f"Content:\n{body}"
             )
         return "\n\n---\n\n".join(parts)
 
@@ -277,6 +348,19 @@ class ChatFrame(ctk.CTkFrame):
         self.display.see("end")
         self.display.configure(state="disabled")
 
+    def _show_thinking(self) -> None:
+        self.display.configure(state="normal")
+        self.display.insert("end", "   Thinking…\n", "thinking")
+        self.display.see("end")
+        self.display.configure(state="disabled")
+
+    def _hide_thinking(self) -> None:
+        spans = self.display.tag_ranges("thinking")
+        if spans:
+            self.display.configure(state="normal")
+            self.display.delete(spans[0], spans[-1])
+            self.display.configure(state="disabled")
+
     def _append_system_note(self, note: str) -> None:
         self.display.configure(state="normal")
         self.display.insert("end", f"   {note}\n")
@@ -284,6 +368,7 @@ class ChatFrame(ctk.CTkFrame):
         self.display.configure(state="disabled")
 
     def _clear_chat(self) -> None:
+        self._conversation += 1
         self._messages.clear()
         self._db.clear_chat_history()
         self.display.configure(state="normal")

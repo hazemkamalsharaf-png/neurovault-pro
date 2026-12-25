@@ -19,14 +19,14 @@ no cloud, no telemetry, no account.
 
 **Capture**
 - Save a snippet with title, language and content in one screen.
-- Import `.txt`, `.md`, `.pdf` and `.docx` files; the text is extracted and
-  stored as a snippet named after the file.
-- Saving triggers two background AI jobs: a one-paragraph summary and up to
+- Import `.pdf`, `.docx` (tables included), text and code files (`.py`, `.cs`,
+  `.pine`, `.js`, `.sql` …); the text is stored as a snippet named after the file.
+- Saving, importing or promoting a clip triggers two background AI jobs: a one-paragraph summary and up to
   five tags. Both are written back to the database when they arrive.
 
 **The vault**
 - Searchable list (title, summary and content), newest first.
-- Detail panel: summary, tags, full content, delete.
+- Detail panel: summary, tags, full content, edit, re-analyse, delete.
 - Rows ellipsize to whatever width the window has — no clipped titles.
 
 **Clips (clipboard history)**
@@ -35,20 +35,25 @@ no cloud, no telemetry, no account.
   something actually changed.
 - Every entry is searchable; pin the keepers, copy them back, delete them, or
   promote one to a snippet with one click.
+- **Off by default.** The history is stored unencrypted in the local database, so
+  turning it on is your choice. Content that password managers mark as private is
+  skipped; a password copied from anywhere else is not.
 - Consecutive duplicates are dropped, oversized payloads are ignored, and the
   history prunes itself to the newest 1,000 unpinned clips.
 - Capture can be paused from the page; the choice is saved.
 
 **AI chat (RAG)**
-- Ask a question; meaningful keywords are extracted, matching snippets are
-  pulled from the database and injected as context before the model answers.
+- Ask a question in English or Arabic; the five most relevant snippets (rare words
+  and title or tag hits weigh more) are passed to the model, each cut to the part
+  that matches.
 - Conversation history is persisted locally and trims itself to the configured
   limit.
 - The status badge polls the endpoint off the UI thread, so the window never
   freezes when the model is offline.
 
 **Settings**
-- Endpoint, temperature, max tokens, timeout and chat-history limit.
+- Back up the database or export every snippet as JSON.
+- Endpoint, model name (optional; needed names are detected for Ollama), temperature, max tokens, timeout and chat-history limit.
 - Test Connection and Save Settings run without blocking the interface.
 - Shows the exact database and settings paths, with a button to open the
   folder.
@@ -106,6 +111,8 @@ NeuroVault/
 │   ├── settings.py             dataclass + JSON persistence + clamping
 │   ├── db.py                   SQLite: snippets, tags, chat history, search
 │   ├── llm.py                  OpenAI-compatible HTTP client + LlmError
+│   ├── analysis.py             summary + tags jobs shared by every page
+│   ├── languages.py            snippet languages and importable extensions
 │   ├── worker.py               background queue/thread, prompt templates
 │   ├── clipboard.py            Win32 clipboard reader + watcher thread
 │   ├── theme.py                colours, fonts, window metrics
@@ -117,7 +124,7 @@ NeuroVault/
 │       ├── clips.py            clipboard history, pin/copy/promote
 │       ├── chat.py             RAG chat, context builder, status poll
 │       └── settings_page.py    connection and generation settings
-├── tests/                      53 unittest cases (no network required)
+├── tests/                      73 unittest cases (no network required)
 └── tools/
     ├── capture_screenshots.py  regenerate screenshots from demo data
     └── ui_audit.py             clip/overflow audit at two window sizes

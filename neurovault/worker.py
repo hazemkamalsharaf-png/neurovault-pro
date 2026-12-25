@@ -70,6 +70,18 @@ def parse_tags(reply: str, limit: int = 5) -> list[str]:
     return tags[:limit]
 
 
+def with_system_prompt(messages: list[dict]) -> list[dict]:
+    """Put the instructions and any vault context in ONE leading system message.
+
+    Many chat templates reject a second system message, and dropping the
+    instructions whenever context is present invites invented answers.
+    """
+    context = [m["content"] for m in messages if m.get("role") == "system"]
+    rest = [m for m in messages if m.get("role") != "system"]
+    content = "\n\n".join([CHAT_SYSTEM_PROMPT, *context])
+    return [{"role": "system", "content": content}, *rest]
+
+
 class AiWorker:
     """Single-consumer background worker around :class:`llm.LlmClient`."""
 
@@ -81,7 +93,8 @@ class AiWorker:
         )
         self._running = False
         self._client_lock = threading.Lock()
-        self._client = llm.LlmClient(self.endpoint)
+        self._client_key = (self.endpoint.rstrip("/"), self._configured_model())
+        self._client = llm.LlmClient(*self._client_key)
 
     # -- settings -----------------------------------------------------------
 
@@ -91,10 +104,15 @@ class AiWorker:
             return self._settings.get_endpoint()
         return llm.DEFAULT_ENDPOINT
 
+    def _configured_model(self) -> str:
+        return self._settings.get_model() if self._settings is not None else ""
+
     def _client_for_current_endpoint(self) -> llm.LlmClient:
         with self._client_lock:
-            if self._client.endpoint != self.endpoint.rstrip("/"):
-                self._client = llm.LlmClient(self.endpoint)
+            wanted = (self.endpoint.rstrip("/"), self._configured_model())
+            if wanted != self._client_key:
+                self._client = llm.LlmClient(*wanted)
+                self._client_key = wanted
             return self._client
 
     def _generation_options(self) -> dict[str, float | int]:
@@ -177,11 +195,7 @@ class AiWorker:
         options = self._generation_options()
         try:
             if task.task_type is TaskType.CHAT:
-                messages = json.loads(task.prompt)
-                if not messages or messages[0].get("role") != "system":
-                    messages.insert(
-                        0, {"role": "system", "content": CHAT_SYSTEM_PROMPT}
-                    )
+                messages = with_system_prompt(json.loads(task.prompt))
                 return client.chat(messages, **options), None
 
             reply = client.chat(

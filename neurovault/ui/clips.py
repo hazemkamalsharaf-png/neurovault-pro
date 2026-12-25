@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import logging
-import tkinter as tk
 from datetime import datetime
-from tkinter import font as tkfont
 from tkinter import messagebox
 
 import customtkinter as ctk
 
+from ..analysis import analyze_snippet
 from ..clipboard import ClipboardWatcher, win32_clipboard
 from ..theme import (
     ACCENT_START,
@@ -29,12 +28,12 @@ from ..theme import (
     TEXT_PRIMARY,
     TEXT_SECONDARY,
 )
-from ..widgets import SectionCard, StatusLabel, UiDispatcher
+from ..widgets import Debouncer, EllipsisLabel, SectionCard, StatusLabel, UiDispatcher
 
 logger = logging.getLogger(__name__)
 
-PREVIEW_CHARS = 110
-MAX_CLIPS_SHOWN = 300
+PREVIEW_CHARS = 220
+PAGE_SIZE = 40
 
 
 def _preview(text: str) -> str:
@@ -64,17 +63,9 @@ class ClipRow(ctk.CTkFrame):
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="x", padx=12, pady=(8, 2))
 
-        self._full_preview = _preview(clip["content"])
-        self._measure = tkfont.Font(family=FONT_FAMILY, size=13)
-        self._preview_lbl = ctk.CTkLabel(
-            body,
-            text=self._full_preview,
-            font=(FONT_FAMILY, 13),
-            text_color=TEXT_PRIMARY,
-            anchor="w",
-        )
-        self._preview_lbl.pack(side="left", fill="x", expand=True)
-        self._preview_lbl.bind("<Configure>", self._fit_preview)
+        EllipsisLabel(
+            body, _preview(clip["content"]), FONT_FAMILY, 13, TEXT_PRIMARY, BG_ELEVATED
+        ).pack(side="left", fill="x", expand=True)
 
         self._action_button(body, "Unpin" if clip.get("pinned") else "Pin", self._pin)
         self._action_button(body, "Copy", self._copy)
@@ -88,16 +79,6 @@ class ClipRow(ctk.CTkFrame):
             text_color=TEXT_MUTED,
             anchor="w",
         ).pack(fill="x", padx=13, pady=(0, 7))
-
-    def _fit_preview(self, event: tk.Event) -> None:
-        available = max(event.width - 8, 20)
-        text = self._full_preview
-        if self._measure.measure(text) > available:
-            while text and self._measure.measure(text + "…") > available:
-                text = text[:-1]
-            text = text.rstrip() + "…"
-        if self._preview_lbl.cget("text") != text:
-            self._preview_lbl.configure(text=text)
 
     def _action_button(self, parent, text: str, command, danger: bool = False) -> None:
         ctk.CTkButton(
@@ -133,9 +114,11 @@ class ClipRow(ctk.CTkFrame):
 class ClipsFrame(ctk.CTkFrame):
     """Clipboard history with pinning, search and one-click promotion."""
 
-    def __init__(self, parent, db, settings_mgr, dispatcher: UiDispatcher):
+    def __init__(self, parent, db, worker, settings_mgr, dispatcher: UiDispatcher):
         super().__init__(parent, fg_color=BG_BASE)
         self._db = db
+        self._worker = worker
+        self._limit = PAGE_SIZE
         self._settings = settings_mgr
         self._dispatcher = dispatcher
         self._watcher: ClipboardWatcher | None = None
@@ -152,7 +135,7 @@ class ClipsFrame(ctk.CTkFrame):
         ).pack(anchor="w")
         ctk.CTkLabel(
             titles,
-            text="Everything you copy — pin the useful parts or promote them to snippets.",
+            text="What you copy while watching is on — stored on this PC, unencrypted.",
             font=(FONT_FAMILY, 13),
             text_color=TEXT_SECONDARY,
         ).pack(anchor="w", pady=(2, 0))
@@ -173,19 +156,20 @@ class ClipsFrame(ctk.CTkFrame):
         toolbar = ctk.CTkFrame(self, fg_color="transparent")
         toolbar.pack(fill="x", padx=40, pady=(14, 0))
 
-        self.search_var = tk.StringVar()
-        ctk.CTkEntry(
+        self.search_entry = ctk.CTkEntry(
             toolbar,
             placeholder_text="Search clips …",
-            textvariable=self.search_var,
             height=40,
             width=300,
             corner_radius=12,
             fg_color=BG_ELEVATED,
             border_width=1,
             border_color=BORDER_SUBTLE,
-        ).pack(side="left")
-        self.search_var.trace_add("write", lambda *_: self.refresh())
+        )
+        self.search_entry.pack(side="left")
+        search = Debouncer(self, self._search_changed)
+        for event in ("<KeyRelease>", "<<Paste>>", "<<Cut>>"):
+            self.search_entry.bind(event, search)
 
         self.clear_btn = ctk.CTkButton(
             toolbar,
@@ -222,6 +206,18 @@ class ClipsFrame(ctk.CTkFrame):
             text_color=TEXT_MUTED,
             wraplength=520,
             justify="left",
+        )
+
+        self.more_btn = ctk.CTkButton(
+            self.list_frame,
+            text="Show more",
+            font=(FONT_SEMIBOLD, 12),
+            fg_color="transparent",
+            hover_color=BG_HOVER,
+            border_width=1,
+            border_color=BORDER_SUBTLE,
+            text_color=TEXT_SECONDARY,
+            command=self._show_more,
         )
 
         # -- Watcher --------------------------------------------------------
@@ -264,10 +260,17 @@ class ClipsFrame(ctk.CTkFrame):
 
         if enabled:
             self._start_watcher()
-            self.status_lbl.show("Watching the clipboard.", STATUS_OK)
+            if self._watcher is None:
+                return  # not Windows; the message is already on screen
+            self.refresh()
+            self.status_lbl.show(
+                "Watching. Items marked private by password managers are skipped.",
+                STATUS_OK,
+            )
             self._queue_capture(_read_current_clipboard())
         else:
             self._stop_watcher()
+            self.refresh()
             self.status_lbl.show("Clipboard capture paused.", TEXT_MUTED)
 
     def _queue_capture(self, text: str | None) -> None:
@@ -283,23 +286,35 @@ class ClipsFrame(ctk.CTkFrame):
 
     # -- list ---------------------------------------------------------------
 
+    def _search_changed(self) -> None:
+        self._limit = PAGE_SIZE
+        self.refresh()
+
+    def _show_more(self) -> None:
+        self._limit += PAGE_SIZE
+        self.refresh()
+
+    def _empty_text(self) -> str:
+        if self.search_entry.get().strip():
+            return "Nothing matches that search."
+        if not self._settings.get_clipboard_enabled():
+            return "Capture is off. Turn on “Watch clipboard” to keep what you copy."
+        return "Nothing captured yet — copy something and it lands here."
+
     def refresh(self) -> None:
         for row in self._rows:
             row.destroy()
         self._rows.clear()
         self.empty_lbl.pack_forget()
+        self.more_btn.pack_forget()
 
-        query = self.search_var.get().strip()
-        clips = self._db.get_clips(query, limit=MAX_CLIPS_SHOWN)
+        query = self.search_entry.get().strip()
+        clips = self._db.get_clips(query, limit=self._limit + 1)
+        has_more = len(clips) > self._limit
+        clips = clips[: self._limit]
 
         if not clips:
-            self.empty_lbl.configure(
-                text=(
-                    "Nothing matches that search."
-                    if query
-                    else "Nothing captured yet — copy something and it lands here."
-                )
-            )
+            self.empty_lbl.configure(text=self._empty_text())
             self.empty_lbl.pack(anchor="w", padx=12, pady=16)
             self._update_status()
             return
@@ -308,6 +323,8 @@ class ClipsFrame(ctk.CTkFrame):
             row = ClipRow(self.list_frame, clip, actions=self)
             row.pack(fill="x", padx=4, pady=3)
             self._rows.append(row)
+        if has_more:
+            self.more_btn.pack(pady=8)
 
         self._update_status()
 
@@ -341,6 +358,10 @@ class ClipsFrame(ctk.CTkFrame):
             summary="Saved from the clipboard history.",
         )
         self.status_lbl.show(f"Saved as snippet #{snippet_id} in The Vault.", STATUS_OK)
+        analyze_snippet(
+            self._db, self._worker, self._dispatcher, snippet_id, clip["content"],
+            lambda _error: None,
+        )
 
     def delete(self, clip: dict) -> None:
         if not messagebox.askyesno("Delete clip", "Delete this clipboard entry?"):
